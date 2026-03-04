@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+    <meta charset="UTF-8">
+    <title>Cifrado Híbrido</title>
+</head>
+
+<body>
+
+    <h2>Escribe un mensaje:</h2>
+    <textarea id="message" rows="4" cols="50"></textarea><br><br>
+    <button id="sendBtn">Enviar mensaje</button>
+
+    <script>
+        async function getPublicKey() {
+            const response = await fetch("http://localhost:3000/api/public-key");
+            const data = await response.json();
+            return data.publicKey;
+        }
+
+        function strToArrayBuffer(str) {
+            return new TextEncoder().encode(str);
+        }
+
+        function arrayBufferToBase64(buffer) {
+            return btoa(String.fromCharCode(...new Uint8Array(buffer)));
+        }
+
+        async function importPublicKey(pem) {
+            const cleanPem = pem.replace("-----BEGIN PUBLIC KEY-----", "").replace("-----END PUBLIC KEY-----", "").replace(/\s/g, "");
+            const binaryString = atob(cleanPem);
+            const binaryLen = binaryString.length;
+            const bytes = new Uint8Array(binaryLen);
+
+            for (let i = 0; i < binaryLen; i++) {
+                bytes[i] = binaryString.charCodeAt(i);
+            }
+
+            return await window.crypto.subtle.importKey(
+                "spki", bytes.buffer,
+                {
+                    name: "RSA-OAEP",
+                    hash: "SHA-256"
+                },
+                false,
+                ["encrypt"]
+            );
+        }
+
+        document.getElementById("sendBtn").addEventListener("click", async () => {
+            const message = document.getElementById("message").value;
+
+            // Funciones para obtener e importar la clave pública
+            const pemPublicKey = await getPublicKey();
+            const publicKey = await importPublicKey(pemPublicKey);
+
+            // Generar la clave AES-256
+            const aesKey = await window.crypto.subtle.generateKey(
+                {
+                    name: "AES-CBC",
+                    length: 256,
+                },
+                true,
+                ["encrypt"]
+            );
+            // Generar iv aleatorio
+            const iv = window.crypto.getRandomValues(new Uint8Array(16));
+
+            // Cifrar el mensaje utilizando AES
+            const encryptedMessage = await window.crypto.subtle.encrypt(
+                {
+                    name: "AES-CBC",
+                    iv: iv,
+                },
+                aesKey,
+                strToArrayBuffer(message)
+            );
+
+            // Exportar la clave AES
+            const rawAESKey = await window.crypto.subtle.exportKey("raw", aesKey);
+
+            // Cifrar la clave AES con RSA
+            const encryptedKey = await window.crypto.subtle.encrypt(
+                {
+                    name: "RSA-OAEP"
+                },
+                publicKey,
+                rawAESKey
+            );
+
+            await fetch("http://localhost:3000/api/secure-message", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    encryptedMessage: arrayBufferToBase64(encryptedMessage),
+                    encryptedKey: arrayBufferToBase64(encryptedKey),
+                    iv: arrayBufferToBase64(iv)
+                })
+            });
+        });
+    </script>
+
+</body>
+
+</html>
